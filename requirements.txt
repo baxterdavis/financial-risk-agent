@@ -23,6 +23,7 @@ pandas>=2.2.0               # Data manipulation
 numpy>=1.26.0               # Numerical analysis
 scipy>=1.13.0               # Statistical analysis
 statsmodels>=0.14.0         # Time-series trend decomposition
+openpyxl>=3.1.0
 
 # ── Visualization & Reporting ─────────────────────────────────────────────────
 plotly>=5.21.0              # Interactive charts
