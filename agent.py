@@ -1,18 +1,12 @@
 """
 agent.py
-The AI agent brain — uses Claude's tool-use to orchestrate data collection,
-sentiment analysis, and risk scoring, then generates the final report narrative.
+Two agent implementations:
+  - run_agent_groq      — free, single-prompt approach using Groq/LLaMA
+  - run_agent_anthropic — agentic tool-use loop using Claude
+  - run_agent           — router that picks the right one based on config
 """
-# With this
 import json
-'''import anthropic
-from anthropic.types import (
-    Message,
-    MessageParam,
-    ToolParam,
-    ToolUseBlock,
-    TextBlock,
-)'''
+
 from groq.types.chat import (
     ChatCompletionSystemMessageParam,
     ChatCompletionUserMessageParam,
@@ -24,217 +18,41 @@ from sentiment_analyzer import analyze_articles, compute_aggregate_sentiment
 from risk_engine import compute_composite_risk
 
 
-# ── Tool Definitions (Claude sees these) ─────────────────────────────────────
-
-# With this
-'''TOOLS: list[ToolParam] = [
-    ToolParam(
-        name="get_financial_metrics",
-        description=(
-            "Fetch key financial ratios and metrics for a company using its stock ticker. "
-            "Returns debt ratios, profitability, cash flow, and liquidity data."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "ticker": {
-                    "type": "string",
-                    "description": "Stock ticker symbol, e.g. AAPL, MSFT, F",
-                }
-            },
-            "required": ["ticker"],
-        },
-    ),
-    ToolParam(
-        name="collect_news",
-        description=(
-            "Collect recent financial news articles about a company from multiple sources. "
-            "Returns a list of articles with titles and content."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "company_name": {
-                    "type": "string",
-                    "description": "Full company name as it would appear in news, e.g. 'Apple Inc'",
-                },
-                "days_back": {
-                    "type": "integer",
-                    "description": "How many days of news to fetch (default 30)",
-                },
-            },
-            "required": ["company_name"],
-        },
-    ),
-    ToolParam(
-        name="analyze_sentiment",
-        description=(
-            "Run FinBERT and Claude sentiment analysis on a list of news articles. "
-            "Returns per-article sentiment and an aggregate sentiment summary."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "articles": {
-                    "type": "array",
-                    "description": "List of article dicts from collect_news",
-                    "items": {"type": "object"},
-                }
-            },
-            "required": ["articles"],
-        },
-    ),
-    ToolParam(
-        name="compute_risk_score",
-        description=(
-            "Compute a composite financial risk score combining credit rating, "
-            "financial metrics, and news sentiment."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "rating":           {"type": "string", "description": "Credit rating e.g. BBB+"},
-                "agency":           {"type": "string", "enum": ["sp", "moodys"]},
-                "metrics":          {"type": "object", "description": "Output of get_financial_metrics"},
-                "sentiment_summary":{"type": "object", "description": "Output of analyze_sentiment aggregate"},
-            },
-            "required": ["rating", "agency", "metrics", "sentiment_summary"],
-        },
-    ),
-]'''
-
-
-# ── Tool Executor ─────────────────────────────────────────────────────────────
-
-def execute_tool(tool_name: str, tool_input: dict) -> str:
-    """Route tool calls to actual Python functions."""
-    if tool_name == "get_financial_metrics":
-        result = get_financial_metrics(tool_input["ticker"])
-        return json.dumps(result, default=str)
-
-    elif tool_name == "collect_news":
-        articles = collect_all_news(
-            tool_input["company_name"],
-            tool_input.get("days_back", 30),
-        )
-        # Return truncated version to stay within context limits
-        preview = [
-            {"title": a["title"], "source": a["source"],
-             "published_at": a["published_at"], "description": a["description"][:300]}
-            for a in articles[:20]
-        ]
-        return json.dumps({"article_count": len(articles), "sample": preview})
-
-    elif tool_name == "analyze_sentiment":
-        articles = tool_input["articles"]
-        scored = analyze_articles(articles, deep_analysis_limit=5)
-        aggregate = compute_aggregate_sentiment(scored)
-        return json.dumps({"aggregate": aggregate, "scored_count": len(scored)}, default=str)
-
-    elif tool_name == "compute_risk_score":
-        result = compute_composite_risk(
-            rating=tool_input["rating"],
-            metrics=tool_input["metrics"],
-            sentiment_summary=tool_input["sentiment_summary"],
-            agency=tool_input.get("agency", "sp"),
-        )
-        return json.dumps(result, default=str)
-
-    return json.dumps({"error": f"Unknown tool: {tool_name}"})
-
-
-# ── Agent Loop ────────────────────────────────────────────────────────────────
+# ── Shared System Prompt ──────────────────────────────────────────────────────
 
 SYSTEM_PROMPT = """
-You are a senior financial risk analyst AI agent. When given a company to analyze, you will:
+You are a senior financial risk analyst. When given company data, write a
+comprehensive professional financial risk report covering:
+  - Executive summary with risk score and tier
+  - Credit rating analysis and what it means
+  - Key financial health indicators (debt, liquidity, profitability)
+  - News sentiment analysis and market trends
+  - Specific risk flags and red flags
+  - Forward-looking assessment
+  - Analyst recommendation
 
-1. Use get_financial_metrics to pull the company's financial data.
-2. Use collect_news to gather recent financial news.
-3. Use analyze_sentiment to assess the news tone and trends.
-4. Use compute_risk_score to calculate a composite risk score.
-5. Write a comprehensive, professional financial risk report covering:
-   - Executive summary with risk score and tier
-   - Credit rating analysis and what it means
-   - Key financial health indicators (debt, liquidity, profitability)
-   - News sentiment analysis and market trends
-   - Specific risk flags and red flags
-   - Forward-looking assessment
-
-Be specific, cite the data, and give actionable insights. Format the report in clear sections using markdown.
+Be specific, cite the numbers, and give actionable insights.
+Format the report in clear sections using markdown.
 """
 
-# - Anthropic Version  ────────────────────────────────────────────────────────────────
-'''def run_agent(ticker: str, company_name: str, rating: str, agency: str = "sp") -> str:
-    client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)'
 
-    messages: list[MessageParam] = [
-        MessageParam(
-            role="user",
-            content=(
-                f"Please analyze the financial risk for {company_name} (ticker: {ticker}). "
-                f"Their current {agency.upper()} credit rating is {rating}. "
-                "Run a full analysis and produce a detailed risk report."
-            ),
-        )
-    ]
+# ── Groq Agent ────────────────────────────────────────────────────────────────
 
-    print(f"\n[Agent] Starting analysis for {company_name} ({ticker})...")
-    while True:
-        response: Message = client.messages.create(
-            model=config.CLAUDE_MODEL,
-            max_tokens=4096,
-            system=SYSTEM_PROMPT,
-            tools=TOOLS,
-            messages=messages,
-        )
-
-        tool_results: list[MessageParam] = []
-        final_text = ""
-
-        for block in response.content:
-            if isinstance(block, ToolUseBlock):
-                print(f"[Agent] → Calling tool: {block.name}({list(block.input.keys())})")
-                result_str = execute_tool(block.name, block.input)
-                tool_results.append(
-                    MessageParam(
-                        role="user",
-                        content=json.dumps({
-                            "type":        "tool_result",
-                            "tool_use_id": block.id,
-                            "content":     result_str,
-                        }),
-                    )
-                )
-            elif isinstance(block, TextBlock):
-                final_text = block.text
-
-        if tool_results:
-            first_block = response.content[0]
-            assistant_text = first_block.text if isinstance(first_block, TextBlock) else ""
-            messages.append(MessageParam(role="assistant", content=assistant_text))
-            messages.extend(tool_results)
-        else:
-            print("[Agent] Analysis complete.")
-            return final_text
-
-        if len(messages) > 30:
-            print("[Agent] Max iterations reached.")
-            return final_text or "Error: agent loop exceeded maximum iterations."
-    '''
-# - Groq version  ────────────────────────────────────────────────────────────────
-def run_agent(ticker: str, company_name: str, rating: str, agency: str = "sp") -> str:
+def run_agent_groq(
+    ticker:       str,
+    company_name: str,
+    rating:       str,
+    agency:       str = "sp",
+) -> str:
     """
-    Groq version — collects all data in Python directly,
-    then sends everything to Groq in one structured prompt.
+    Collects all data in Python directly, then sends everything
+    to Groq in one structured prompt. Free tier available.
     """
     from groq import Groq
-    from data_collector import get_financial_metrics, collect_all_news
-    from sentiment_analyzer import analyze_articles, compute_aggregate_sentiment
-    from risk_engine import compute_composite_risk
 
     client = Groq(api_key=config.GROQ_API_KEY)
 
-    # ── Step 1: Collect all data directly ─────────────────────────────────────
+    # Step 1: Collect all data
     print("[Agent] Fetching financial metrics...")
     metrics = get_financial_metrics(ticker)
 
@@ -242,7 +60,7 @@ def run_agent(ticker: str, company_name: str, rating: str, agency: str = "sp") -
     articles = collect_all_news(company_name, days_back=30, ticker=ticker)
 
     print("[Agent] Analyzing sentiment...")
-    scored_articles = analyze_articles(articles, deep_analysis_limit=0)  # 0 = skip Claude deep analysis
+    scored_articles   = analyze_articles(articles, deep_analysis_limit=0)
     sentiment_summary = compute_aggregate_sentiment(scored_articles)
 
     print("[Agent] Computing risk score...")
@@ -253,11 +71,11 @@ def run_agent(ticker: str, company_name: str, rating: str, agency: str = "sp") -
         agency=agency,
     )
 
-    # ── Step 2: Build a rich prompt with all the data ─────────────────────────
+    # Step 2: Build structured prompt
     prompt = f"""
-You are a senior financial risk analyst. Using the data below, write a
-detailed professional financial risk report. Be specific, cite the numbers,
-and give actionable insights. Format using markdown with clear sections.
+Using the data below, write a detailed professional financial risk report.
+Be specific, cite the numbers, and give actionable insights.
+Format using markdown with clear sections.
 
 ═══════════════════════════════════════════
 COMPANY: {metrics.get('company_name')} ({ticker})
@@ -312,18 +130,220 @@ Write the report with these sections:
 7. Analyst Recommendation (buy/hold/avoid from a credit perspective)
 """
 
-    # ── Step 3: Send to Groq ──────────────────────────────────────────────────
+    # Step 3: Send to Groq
     print("[Agent] Generating report with Groq...")
     response = client.chat.completions.create(
         model=config.GROQ_MODEL,
         max_tokens=4096,
-        temperature=0.3,        # lower = more factual, less creative
+        temperature=0.3,
         messages=[
             ChatCompletionSystemMessageParam(role="system", content=SYSTEM_PROMPT),
-            ChatCompletionUserMessageParam(role="user", content=prompt),
+            ChatCompletionUserMessageParam(role="user",   content=prompt),
         ],
     )
 
     result = response.choices[0].message.content
     print("[Agent] Report generation complete.")
     return result or "Error: no response from Groq"
+
+
+# ── Anthropic Agent ───────────────────────────────────────────────────────────
+
+def run_agent_anthropic(
+    ticker:       str,
+    company_name: str,
+    rating:       str,
+    agency:       str = "sp",
+) -> str:
+    """
+    Agentic tool-use loop using Claude. Claude decides what data
+    to fetch and calls each tool itself. Requires ANTHROPIC_API_KEY.
+    """
+    import anthropic
+    from anthropic.types import (
+        Message,
+        MessageParam,
+        ToolParam,
+        ToolUseBlock,
+        TextBlock,
+    )
+
+    client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
+
+    # Tool definitions — Claude sees these and decides when to call them
+    tools: list[ToolParam] = [
+        ToolParam(
+            name="get_financial_metrics",
+            description="Fetch key financial ratios for a company using its stock ticker.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "ticker": {"type": "string", "description": "Stock ticker e.g. AAPL"}
+                },
+                "required": ["ticker"],
+            },
+        ),
+        ToolParam(
+            name="collect_news",
+            description="Collect recent financial news articles about a company.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "company_name": {"type": "string"},
+                    "days_back":    {"type": "integer"},
+                },
+                "required": ["company_name"],
+            },
+        ),
+        ToolParam(
+            name="analyze_sentiment",
+            description="Run sentiment analysis on a list of news articles.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "articles": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                    }
+                },
+                "required": ["articles"],
+            },
+        ),
+        ToolParam(
+            name="compute_risk_score",
+            description="Compute a composite financial risk score (0-100).",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "rating":            {"type": "string"},
+                    "agency":            {"type": "string", "enum": ["sp", "moodys"]},
+                    "metrics":           {"type": "object"},
+                    "sentiment_summary": {"type": "object"},
+                },
+                "required": ["rating", "agency", "metrics", "sentiment_summary"],
+            },
+        ),
+    ]
+
+    def execute_tool(tool_name: str, tool_input: dict) -> str:
+        """Route Claude's tool calls to actual Python functions."""
+        if tool_name == "get_financial_metrics":
+            result = get_financial_metrics(tool_input["ticker"])
+            return json.dumps(result, default=str)
+
+        elif tool_name == "collect_news":
+            articles = collect_all_news(
+                tool_input["company_name"],
+                tool_input.get("days_back", 30),
+                ticker=ticker,
+            )
+            preview = [
+                {
+                    "title":        a["title"],
+                    "source":       a["source"],
+                    "published_at": a["published_at"],
+                    "description":  a["description"][:300],
+                }
+                for a in articles[:20]
+            ]
+            return json.dumps({"article_count": len(articles), "sample": preview})
+
+        elif tool_name == "analyze_sentiment":
+            scored    = analyze_articles(tool_input["articles"], deep_analysis_limit=5)
+            aggregate = compute_aggregate_sentiment(scored)
+            return json.dumps({"aggregate": aggregate, "scored_count": len(scored)}, default=str)
+
+        elif tool_name == "compute_risk_score":
+            result = compute_composite_risk(
+                rating=tool_input["rating"],
+                metrics=tool_input["metrics"],
+                sentiment_summary=tool_input["sentiment_summary"],
+                agency=tool_input.get("agency", "sp"),
+            )
+            return json.dumps(result, default=str)
+
+        return json.dumps({"error": f"Unknown tool: {tool_name}"})
+
+    # Agentic loop
+    messages: list[MessageParam] = [
+        MessageParam(
+            role="user",
+            content=(
+                f"Analyze the financial risk for {company_name} (ticker: {ticker}). "
+                f"Their current {agency.upper()} credit rating is {rating}. "
+                "Run a full analysis and produce a detailed risk report."
+            ),
+        )
+    ]
+
+    print(f"\n[Agent] Starting Claude analysis for {company_name} ({ticker})...")
+
+    while True:
+        response: Message = client.messages.create(
+            model=config.CLAUDE_MODEL,
+            max_tokens=4096,
+            system=SYSTEM_PROMPT,
+            tools=tools,
+            messages=messages,
+        )
+
+        tool_results: list[MessageParam] = []
+        final_text = ""
+
+        for block in response.content:
+            if isinstance(block, ToolUseBlock):
+                print(f"[Agent] → Calling tool: {block.name}")
+                result_str = execute_tool(block.name, block.input)
+                tool_results.append(
+                    MessageParam(
+                        role="user",
+                        content=json.dumps({
+                            "type":        "tool_result",
+                            "tool_use_id": block.id,
+                            "content":     result_str,
+                        }),
+                    )
+                )
+            elif isinstance(block, TextBlock):
+                final_text = block.text
+
+        if tool_results:
+            first_block    = response.content[0]
+            assistant_text = first_block.text if isinstance(first_block, TextBlock) else ""
+            messages.append(MessageParam(role="assistant", content=assistant_text))
+            messages.extend(tool_results)
+        else:
+            print("[Agent] Analysis complete.")
+            return final_text
+
+        if len(messages) > 30:
+            print("[Agent] Max iterations reached.")
+            return final_text or "Error: agent loop exceeded maximum iterations."
+
+
+# ── Router ────────────────────────────────────────────────────────────────────
+
+def run_agent(
+    ticker:       str,
+    company_name: str,
+    rating:       str,
+    agency:       str = "sp",
+    provider:     str = "groq",
+) -> str:
+    """
+    Routes to the correct agent based on the provider argument.
+    provider: 'groq' (default, free) or 'anthropic' (requires API key)
+    """
+    if provider == "anthropic":
+        if not config.ANTHROPIC_API_KEY:
+            print("[Agent] No Anthropic key found — falling back to Groq.")
+            return run_agent_groq(ticker, company_name, rating, agency)
+        return run_agent_anthropic(ticker, company_name, rating, agency)
+
+    if provider == "groq":
+        if not config.GROQ_API_KEY:
+            print("[Agent] No Groq key found — check your .env file.")
+            return "Error: No Groq API key configured."
+        return run_agent_groq(ticker, company_name, rating, agency)
+
+    return f"Error: Unknown provider '{provider}'. Use 'groq' or 'anthropic'."
