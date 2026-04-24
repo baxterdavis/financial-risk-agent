@@ -1,0 +1,22 @@
+# API keys — never upload these
+.env
+
+# Python environment — too large to upload
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Downloaded model files
+*.bin
+*.safetensors
+
+# Generated outputs
+reports/
+sec_filings/
+
+# Mac system files
+.DS_Store
+
+# PyCharm project files
+.idea/
