@@ -15,11 +15,11 @@ Given a company name, stock ticker, and credit rating, the agent:
    - Credit rating (40%)
    - Financial health — Debt/EBITDA, interest coverage, liquidity (40%)
    - News sentiment trend (20%)
-5. **Generates a structured risk report** using a large language model (Groq / LLaMA 3.3)
+5. **Generates a structured risk report** using a large language model (Groq / LLaMA 3.3 or Anthropic Claude)
 
 ---
 
-##  Architecture
+## Architecture
 
 ```
 User Input (ticker, company, credit rating)
@@ -53,19 +53,21 @@ User Input (ticker, company, credit rating)
 
 ---
 
-##  Project Structure
+## Project Structure
 
 ```
 financial-risk-agent/
 │
 ├── main.py                 # CLI entry point
-├── agent.py                # AI agent orchestrator
+├── agent.py                # AI agent orchestrator (Groq + Anthropic)
 ├── config.py               # Settings, rating scales, API config
 ├── data_collector.py       # Financial metrics + news fetching
 ├── sentiment_analyzer.py   # FinBERT + LLM sentiment pipeline
 ├── risk_engine.py          # Composite risk scoring (0–100)
 ├── report_generator.py     # Markdown and PDF report output
+├── company_db.py           # Excel company database reader
 │
+├── companies.xlsx          # Company database (ticker, rating, provider)
 ├── requirements.txt        # All dependencies
 ├── .env.example            # API key template
 └── README.md
@@ -73,11 +75,11 @@ financial-risk-agent/
 
 ---
 
-## ️ Setup
+## Setup
 
 ### 1. Clone the repository
 ```bash
-git clone https://github.com/baxterdavis/financial-risk-agent.git
+git clone https://github.com/yourusername/financial-risk-agent.git
 cd financial-risk-agent
 ```
 
@@ -113,20 +115,71 @@ ANTHROPIC_API_KEY=your_key        # Optional — for Claude deep analysis
 
 ---
 
+## Company Database (companies.xlsx)
+
+The project uses an Excel spreadsheet as a local company database so you never have to type ratings or provider settings more than once.
+
+### Excel Column Structure
+
+| ticker | company\_name | rating | agency | provider |
+|--------|--------------|--------|--------|----------|
+| AAPL | Apple Inc | AA+ | sp | groq |
+| BA | Boeing | BB+ | sp | groq |
+| F | Ford Motor Company | BBB- | sp | groq |
+| MSFT | Microsoft Corp | AAA | sp | anthropic |
+
+### Adding a New Company
+
+Either add a row directly in Excel, or let the CLI save it for you:
+
+```bash
+python main.py --ticker TSLA --company "Tesla Inc" --rating BB+ --agency sp --save
+```
+
+Next time you only need:
+```bash
+python main.py --ticker TSLA
+```
+
+---
+
 ## Usage
 
 ```bash
-# Analyze a public company
-python main.py --ticker AAPL --company "Apple Inc" --rating AA+ --agency sp
+# Ticker only — pulls everything from companies.xlsx
+python main.py --ticker AAPL
+
+# Company name — partial match works
+python main.py --company "Apple"
+
+# Override the provider stored in Excel
+python main.py --ticker BA --provider anthropic
+
+# First time running a new company — save it for next time
+python main.py --ticker TSLA --company "Tesla Inc" --rating BB+ --agency sp --save
+
+# List all companies in your database
+python main.py --list
 
 # Generate a PDF report as well
-python main.py --ticker BA --company "Boeing" --rating BB+ --agency sp --pdf
+python main.py --ticker F --pdf
 
-# Moody's rating
-python main.py --ticker F --company "Ford Motor Company" --rating Baa3 --agency moodys
+# Use Claude instead of Groq
+python main.py --ticker AAPL --provider anthropic
 ```
 
-Reports are saved to `./reports/` as markdown files.
+---
+
+## AI Providers
+
+The agent supports two AI providers for report generation:
+
+| Provider | Model | Cost | Best For |
+|----------|-------|------|---------|
+| **Groq** (default) | LLaMA 3.3 70B | Free tier | Development and testing |
+| **Anthropic** | Claude Sonnet | Pay per token (~$0.05/report) | Production quality reports |
+
+Switch providers with the `--provider` flag or set a default per company in `companies.xlsx`.
 
 ---
 
@@ -149,14 +202,13 @@ Reports are saved to `./reports/` as markdown files.
 | `feedparser` | RSS news feed parsing |
 | `ProsusAI/finbert` | Financial-domain sentiment analysis |
 | `Groq / LLaMA 3.3` | Report narrative generation (free tier) |
-| `Anthropic Claude` | Deep article analysis (optional) |
+| `Anthropic Claude` | Agentic tool-use report generation (optional) |
+| `openpyxl / pandas` | Excel company database reading and writing |
 | `ReportLab` | PDF report rendering |
 
 ---
 
 ## Credit Rating Scale
-
-The risk engine maps S&P and Moody's ratings to a 0–100 risk score:
 
 | S&P | Moody's | Risk Score | Classification |
 |-----|---------|-----------|----------------|
@@ -167,18 +219,19 @@ The risk engine maps S&P and Moody's ratings to a 0–100 risk score:
 
 ---
 
-## Roadmap
+##  Roadmap
 
 - [ ] Streamlit web dashboard
 - [ ] Private company support with manual metric entry
 - [ ] Peer comparison across industry sectors
-- [ ] Portfolio-level risk aggregation
+- [ ] Portfolio-level risk aggregation across all companies in Excel
 - [ ] Email report delivery
 - [ ] Historical score tracking over time
+- [ ] Auto-update ratings from public sources
 
 ---
 
-##  Disclaimer
+## Disclaimer
 
 This tool is built for educational and research purposes. It is not financial advice. Credit ratings, financial metrics, and news sentiment are lagging or incomplete indicators and should not be used as the sole basis for investment decisions. Always consult a qualified financial professional.
 
