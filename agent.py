@@ -382,7 +382,12 @@ def _collect_pipeline_data(
     articles = collect_all_news(company_name, days_back=30, ticker=ticker)
 
     print("[Agent] Analyzing sentiment...")
-    scored_articles   = analyze_articles(articles, deep_analysis_limit=0)
+    scored_articles = analyze_articles(
+        articles,
+        deep_analysis_limit=0,
+        company_name=company_name,
+        ticker=ticker,
+    )
     sentiment_summary = compute_aggregate_sentiment(scored_articles)
 
     print("[Agent] Computing risk score...")

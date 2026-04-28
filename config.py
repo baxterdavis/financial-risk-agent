@@ -56,14 +56,20 @@ class Config:
 
     # RSS feeds (free, no key required)
     RSS_FEEDS: dict = {
-        "yahoo_finance_news": "https://finance.yahoo.com/rss/topstories",
-        "yahoo_finance_market": "https://finance.yahoo.com/rss/2.0/headline?s={ticker}&region=US&lang=en-US",
-        "marketwatch": "https://feeds.marketwatch.com/marketwatch/topstories",
+
+        # General financial news — high volume, filter by company name
+        "yahoo_finance_news": "https://finance.yahoo.com/news/rssindex",
+        "marketwatch_top": "https://feeds.content.dowjones.io/public/rss/mw_topstories",
+        "marketwatch_markets": "https://feeds.content.dowjones.io/public/rss/mw_marketpulse",
+        "cnbc_finance": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664",
+        "cnbc_business": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10001147",
+        "cnbc_earnings": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839069",
         "investing_com": "https://www.investing.com/rss/news.rss",
-        "seekingalpha_market": "https://seekingalpha.com/market_currents.xml",
-        "cnbc_finance": "https://www.cnbc.com/id/10000664/device/rss/rss.html",
-        "cnbc_earnings": "https://www.cnbc.com/id/15839069/device/rss/rss.html",
+        "ft_markets": "https://www.ft.com/markets?format=rss",
+        "nasdaq_news": "https://www.nasdaq.com/feed/rssoutbound?category=Markets",
+        "seekingalpha": "https://seekingalpha.com/market_currents.xml",
+        "benzinga": "https://www.benzinga.com/feed",
+        "motley_fool": "https://www.fool.com/feeds/index.aspx",
+        "investors_business": "https://www.investors.com/feed/",
     }
-
-
 config = Config()

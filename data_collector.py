@@ -145,57 +145,123 @@ def fetch_news_newsapi(company_name: str, days_back: int = 30) -> list[dict]:
 
 def fetch_news_rss(company_name: str, ticker: str = "") -> list[dict]:
     """
-    Pull articles mentioning the company from free RSS feeds.
-    Good zero-cost fallback.
+    Two modes per feed:
+      - Ticker-specific URLs: filter by company name (already targeted)
+      - General feeds: return all entries (relevance filtered later by sentiment layer)
     """
     articles = []
+    feed_stats = []
 
-    # Build search terms — checks company name, first word, and ticker
-    search_terms = [
-        company_name.lower(),
-        company_name.split()[0].lower(),   # e.g. "boeing" from "Boeing Co"
-    ]
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/120.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/rss+xml, application/xml, text/xml, */*",
+    }
+
+    search_terms = [company_name.lower(), company_name.split()[0].lower()]
     if ticker:
         search_terms.append(ticker.lower())
+    search_terms = list(dict.fromkeys(search_terms))
+
+    # Feeds that return general market news — take everything, filter later
+    general_feeds = {
+        "yahoo_finance_news", "marketwatch_top", "marketwatch_markets",
+        "cnbc_finance", "cnbc_business", "cnbc_earnings", "investing_com",
+        "ft_markets", "nasdaq_news", "seekingalpha", "benzinga",
+        "motley_fool", "investors_business",
+    }
 
     for feed_name, feed_url in config.RSS_FEEDS.items():
-        # Handle ticker-specific feed URLs
-        if "{ticker}" in feed_url:
+
+        is_ticker_specific = "{ticker}" in feed_url
+
+        if is_ticker_specific:
             if not ticker:
-                continue                              # skip if no ticker provided
+                continue
             feed_url = feed_url.replace("{ticker}", ticker)
 
         try:
-            feed = feedparser.parse(feed_url)
+            resp = requests.get(feed_url, timeout=10, headers=headers)
+            resp.raise_for_status()
+            feed          = feedparser.parse(resp.content)
+            total_entries = len(feed.entries)
 
-            if not feed.entries:
-                print(f"[RSS] No entries from {feed_name}")
+            if total_entries == 0:
+                feed_stats.append(f"  [EMPTY]    {feed_name}")
                 continue
 
             matched = 0
             for entry in feed.entries:
-                text = (
-                    f"{entry.get('title', '')} "
-                    f"{entry.get('summary', '')}"
-                ).lower()
+                title   = entry.get("title", "")
+                summary = entry.get("summary", "")
+                text    = f"{title} {summary}".lower()
 
-                if any(term in text for term in search_terms):
-                    articles.append({
-                        "source":       feed_name,
-                        "title":        entry.get("title", ""),
-                        "description":  entry.get("summary", ""),
-                        "content":      entry.get("summary", ""),
-                        "url":          entry.get("link", ""),
-                        "published_at": entry.get("published", ""),
-                    })
-                    matched += 1
+                # Ticker-specific feeds — filter by company name
+                # General feeds — take all entries, relevance filtered later
+                if is_ticker_specific or feed_name not in general_feeds:
+                    if not any(term in text for term in search_terms):
+                        continue
 
-            print(f"[RSS] {feed_name}: {matched} matches from {len(feed.entries)} entries")
+                articles.append({
+                    "source":       feed_name,
+                    "title":        title,
+                    "description":  summary[:500],
+                    "content":      summary[:500],
+                    "url":          entry.get("link", ""),
+                    "published_at": entry.get("published", ""),
+                })
+                matched += 1
 
-        except (requests.exceptions.RequestException, ValueError) as e:
-            print(f"[RSS] Unavailable, skipping {feed_name}: {type(e).__name__}")
+            feed_stats.append(
+                f"  [{'OK' if matched > 0 else 'NO MATCH':8}] "
+                f"{feed_name:<30} {matched}/{total_entries} pulled"
+            )
+
+        except requests.exceptions.RequestException as e:
+            feed_stats.append(
+                f"  [BLOCKED]  {feed_name:<30} {type(e).__name__}"
+            )
+        except ValueError as e:
+            feed_stats.append(
+                f"  [PARSE ERR] {feed_name:<30} {type(e).__name__}"
+            )
+
+    print(f"\n[RSS] Feed results for '{company_name}':")
+    for stat in feed_stats:
+        print(stat)
+    print(f"[RSS] Total: {len(articles)} articles pulled\n")
 
     return articles
+
+def fetch_news_yfinance(ticker: str) -> list[dict]:
+    """
+    Pull news directly from yfinance — most reliable ticker-specific source.
+    Returns up to 20 articles. No API key required.
+    """
+    if not ticker:
+        return []
+    try:
+        stock    = yf.Ticker(ticker)
+        raw_news = stock.news or []
+        articles = []
+        for item in raw_news[:20]:
+            content = item.get("content", {})
+            articles.append({
+                "source":       content.get("provider", {}).get("displayName", "Yahoo Finance"),
+                "title":        content.get("title", ""),
+                "description":  content.get("summary", content.get("title", ""))[:500],
+                "content":      content.get("summary", content.get("title", ""))[:500],
+                "url":          content.get("canonicalUrl", {}).get("url", ""),
+                "published_at": content.get("pubDate", ""),
+            })
+        print(f"[yfinance News] {len(articles)} articles retrieved for {ticker}")
+        return articles
+    except (KeyError, AttributeError, Exception) as e:
+        print(f"[yfinance News] Error: {type(e).__name__}")
+        return []
 
 
 # ── News: GDELT (free, massive archive) ───────────────────────────────────────
@@ -234,24 +300,40 @@ def fetch_news_gdelt(company_name: str, days_back: int = 14) -> list[dict]:
 
 # ── Aggregator ────────────────────────────────────────────────────────────────
 
-def collect_all_news(company_name: str, days_back: int = 30, ticker: str = "") -> list[dict]:
+def collect_all_news(
+    company_name: str,
+    days_back:    int = 30,
+    ticker:       str = "",
+) -> list[dict]:
     """
-    Merge articles from all available sources, deduplicate by URL.
+    Merge articles from all sources — yfinance first (most relevant),
+    then NewsAPI, then RSS feeds. Deduplicate by URL.
     """
+    # yfinance news is ticker-specific — best source
+    yf_articles      = fetch_news_yfinance(ticker)
+
+    # NewsAPI if key available
     newsapi_articles = fetch_news_newsapi(company_name, days_back)
+
+    # RSS feeds — broad coverage, filtered by company name
     rss_articles     = fetch_news_rss(company_name, ticker)
+
+    # GDELT as last resort
     gdelt_articles   = fetch_news_gdelt(company_name, min(days_back, 14))
 
-    all_articles = newsapi_articles + rss_articles + gdelt_articles
+    all_articles = yf_articles + newsapi_articles + rss_articles + gdelt_articles
 
     # Deduplicate by URL
     seen_urls: set[str] = set()
-    unique: list[dict] = []
+    unique:    list[dict] = []
     for article in all_articles:
         url = article.get("url", "")
-        if url not in seen_urls:
+        if url and url not in seen_urls:
             seen_urls.add(url)
             unique.append(article)
+        elif not url:
+            unique.append(article)
 
-    print(f"[DataCollector] {len(unique)} unique articles found for '{company_name}'")
+    print(f"[DataCollector] {len(unique)} unique articles for '{company_name}'")
+    print(f"  yfinance: {len(yf_articles)} | NewsAPI: {len(newsapi_articles)} | RSS: {len(rss_articles)} | GDELT: {len(gdelt_articles)}")
     return unique

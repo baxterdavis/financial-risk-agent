@@ -111,27 +111,62 @@ def deep_analyze_article(article: dict) -> dict:
         print(f"[Claude] API call failed: {e}")
         return {}
 
-def analyze_articles(articles: list[dict], deep_analysis_limit: int = 10) -> list[dict]:
+def filter_relevant_articles(articles: list[dict], company_name: str, ticker: str = "") -> list[dict]:
     """
-    Full pipeline:
-      1. FinBERT scores everything quickly.
-      2. Sort by most negative (highest risk signal).
-      3. Claude deeply analyzes the top N most negative or impactful articles.
+    Filter out articles where the company is only a passing mention.
+    Keeps articles where the company appears in the title or
+    appears multiple times in the description.
     """
+    search_terms = [
+        company_name.lower(),
+        company_name.split()[0].lower(),
+    ]
+    if ticker:
+        search_terms.append(ticker.lower())
+
+    relevant = []
+    for article in articles:
+        title       = article.get("title", "").lower()
+        description = article.get("description", "").lower()
+
+        # Must appear in title OR appear 2+ times in description
+        in_title       = any(term in title for term in search_terms)
+        desc_mentions  = sum(description.count(term) for term in search_terms)
+
+        if in_title or desc_mentions >= 2:
+            relevant.append(article)
+
+    print(f"[Sentiment] Relevance filter: {len(relevant)}/{len(articles)} articles kept")
+    return relevant
+
+def analyze_articles(
+    articles:            list[dict],
+    deep_analysis_limit: int = 10,
+    company_name:        str = "",
+    ticker:              str = "",
+) -> list[dict]:
+    """
+    Full pipeline with relevance filtering before sentiment scoring.
+    """
+    # Step 0: Filter to relevant articles only
+    if company_name:
+        articles = filter_relevant_articles(articles, company_name, ticker)
+
     # Step 1: FinBERT bulk pass
     scored = bulk_sentiment_finbert(articles)
 
-    # Step 2: Sort — negative first (most important for risk analysis)
+    # Step 2: Sort negative first
     scored.sort(key=lambda a: (
         0 if a.get("label") == "negative" else
         1 if a.get("label") == "neutral" else 2
     ))
 
     # Step 3: Claude deep pass on top articles
-    print(f"[Sentiment] Running Claude deep analysis on top {deep_analysis_limit} articles...")
-    for i, article in enumerate(scored[:deep_analysis_limit]):
-        deep = deep_analyze_article(article)
-        scored[i]["deep_analysis"] = deep
+    if deep_analysis_limit > 0:
+        print(f"[Sentiment] Running deep analysis on top {deep_analysis_limit} articles...")
+        for i, article in enumerate(scored[:deep_analysis_limit]):
+            deep = deep_analyze_article(article)
+            scored[i]["deep_analysis"] = deep
 
     return scored
 
